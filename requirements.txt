@@ -1,3 +1,5 @@
 robomaster
 PySide6
+ultralytics
 pygame
+

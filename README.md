@@ -141,6 +141,22 @@ Crossで離陸、Circleで着陸します。飛行中にL1を押している間�
 
 ゲームパッドの切断や制御中のエラーを検出すると、プログラムは着陸を試みます。Wi-Fiが切断された場合は着陸指令が届かないため、機体を目視し、必要に応じて手動で対応してください。
 
+## Tello映像でYOLO人物検出
+
+初回はインターネット接続中にYOLOモデルの重みを用意してください。モデルファイルがない状態でTelloのWi-Fiへ接続して起動すると、自動ダウンロードできない場合があります。
+
+```powershell
+python -m pip install -r requirements.txt
+```
+
+Tello EDUのWi-FiにPCを接続したあと、YOLO人物検出画面を起動します。
+
+```powershell
+python .\src\Yolo_by_tello.py
+```
+
+既定では `yolo26n.pt` を使用します。別の重みを使う場合は `--model` で指定します。接続後に **Connect**、続けて **Start video** を押すと、人物の検出枠を重ねた映像を表示します。CUDAが利用可能な場合はGPUで推論し、利用できない場合はCPUに切り替えます。この画面には飛行操作はありません。
+
 接続に失敗する場合は、PCのTello Wi-FiアダプターのIPアドレスを指定します。
 
 ```powershell
