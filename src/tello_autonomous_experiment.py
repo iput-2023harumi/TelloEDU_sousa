@@ -19,7 +19,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Tello EDU lateral-motion YOLO experiment")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Open the live window and record one trial")
-    run.add_argument("--posture", choices=("standing", "seated", "supine"), required=True)
+    # 以前の実行文との互換性のため、旧引数を任意で受け付ける。
+    run.add_argument("--posture", choices=("standing", "seated", "supine"),
+                     default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     run.add_argument("--direction", choices=("left", "right"), default="left")
     run.add_argument("--normal-rc", type=int, required=True, help="Normal lateral RC magnitude")
     run.add_argument("--slow-rc", type=int, help="Half of normal RC, rounded down (derived if omitted)")
@@ -118,21 +120,24 @@ def analyze_trials(paths: list[Path], axis: str) -> None:
         print("\nAcross-trial comparison needs usable samples at both speeds.")
 
 
-def run_window(options) -> int:
+def run_window(options, *, trial_factory=None, title="Tello EDU | Autonomous Experiment") -> int:
     from PySide6.QtCore import QTimer, Qt
     from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
     from PySide6.QtWidgets import (
         QApplication, QHBoxLayout, QLabel, QMainWindow, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
     )
 
-    from tello_experiment_control import AutonomousTrial
+    if trial_factory is None:
+        from tello_experiment_control import AutonomousTrial
+
+        trial_factory = AutonomousTrial
 
     class ExperimentWindow(QMainWindow):
         def __init__(self) -> None:
             super().__init__()
-            self.setWindowTitle("Tello EDU | Autonomous Experiment")
+            self.setWindowTitle(title)
             self.resize(920, 680)
-            self.trial = AutonomousTrial(options)
+            self.trial = trial_factory(options)
             self._closing = False
             self._displayed_frame = None
             self._displayed_size = None
@@ -147,7 +152,7 @@ def run_window(options) -> int:
             self.telemetry = QLabel("Waiting for telemetry")
             self.telemetry.setWordWrap(True)
             self.trial_info = QLabel(
-                f"{options.posture} | {options.direction} | {options.move_seconds:g} s | "
+                f"{options.direction} | {options.move_seconds:g} s | "
                 f"RC {options.normal_rc}/{options.slow_rc} | Conf {options.detect_conf:g}/{options.slow_conf:g}"
             )
             self.output = QLabel("")

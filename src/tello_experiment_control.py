@@ -16,6 +16,8 @@ from tello_status import StatusStore
 # RCを再送する間隔と、停止要求を確認する間隔。
 RC_INTERVAL_SECONDS = 0.1
 CONTROL_POLL_SECONDS = 0.02
+# 最初の低速指令から低速を維持する最短時間。
+SLOW_HOLD_SECONDS = 2.0
 ACTION_TIMEOUT_SECONDS = 10.0
 MIN_BATTERY_PERCENT = 20
 
@@ -233,12 +235,13 @@ class AutonomousTrial(threading.Thread):
     def _move(self) -> bool:
         self._check_trial()
         self._state("MOVING")
-        # RoboMaster SDKのTello EDU用RCサンプルでは、横軸の正方向が左移動。
-        sign = 1 if self.options.direction == "left" else -1
+        # Tello EDUの実機で正の横RC値は右移動だったため、負の値を左移動に使う。
+        sign = -1 if self.options.direction == "left" else 1
         first_send = self._send_rc(sign * self.options.normal_rc, "normal")
         self._event("move_started", first_send)
         next_send = first_send + RC_INTERVAL_SECONDS
         deadline = first_send + self.options.move_seconds
+        slow_until = first_send
         motion_reported = False
         while True:
             self._check_trial()
@@ -255,13 +258,17 @@ class AutonomousTrial(threading.Thread):
             if detection is not None and detection.captured_at <= first_send:
                 detection = None
             confidence = detection.lowest_confidence if detection is not None else None
-            slow = confidence is not None and confidence < self.options.slow_conf
+            low_confidence = confidence is not None and confidence < self.options.slow_conf
+            slow = now < slow_until or low_confidence
             mode = "slow" if slow else "normal"
-            if now >= next_send or mode != self.mode:
+            mode_changed = mode != self.mode
+            if now >= next_send or mode_changed:
                 if self.cancel_requested.is_set():
                     raise TrialStopped("Operator cancelled")
                 lateral = self.options.slow_rc if slow else self.options.normal_rc
                 sent_at = self._send_rc(sign * lateral, mode, detection)
+                if slow and mode_changed:
+                    slow_until = sent_at + SLOW_HOLD_SECONDS
                 next_send = sent_at + RC_INTERVAL_SECONDS
             time.sleep(CONTROL_POLL_SECONDS)
 

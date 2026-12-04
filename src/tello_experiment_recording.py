@@ -23,6 +23,38 @@ CSV_FIELDS = (
     "source_elapsed_s", "persons_json", "mode", "lateral_rc", "inference_to_command_s",
     *STATUS_FIELDS, "detail",
 )
+CREATE_TRIALS_TABLE = """CREATE TABLE IF NOT EXISTS trials (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    temporary_path TEXT NOT NULL UNIQUE,
+    final_path TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    outcome TEXT
+)"""
+
+
+# 旧台帳の姿勢ラベルと採番履歴を保ちながら、新規行では姿勢の省略を許す。
+def _prepare_trial_table(ledger: sqlite3.Connection) -> None:
+    ledger.execute(CREATE_TRIALS_TABLE)
+    required_posture = ledger.execute(
+        "SELECT 1 FROM pragma_table_info('trials') WHERE name = 'posture' AND [notnull] = 1"
+    ).fetchone()
+    if required_posture is None:
+        return
+
+    previous_sequence = ledger.execute("SELECT seq FROM sqlite_sequence WHERE name = 'trials'").fetchone()
+    ledger.execute("ALTER TABLE trials RENAME TO trials_with_required_posture")
+    ledger.execute(CREATE_TRIALS_TABLE)
+    ledger.execute("ALTER TABLE trials ADD COLUMN posture TEXT")
+    ledger.execute("""INSERT INTO trials
+        (number, started_at, direction, temporary_path, final_path, status, outcome, posture)
+        SELECT number, started_at, direction, temporary_path, final_path, status, outcome, posture
+        FROM trials_with_required_posture""")
+    ledger.execute("DROP TABLE trials_with_required_posture")
+    if previous_sequence is not None:
+        ledger.execute("DELETE FROM sqlite_sequence WHERE name = 'trials'")
+        ledger.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('trials', ?)", previous_sequence)
 
 
 class TrialRecording:
@@ -32,7 +64,8 @@ class TrialRecording:
         output = output.resolve()
         self._output = output
         self._ledger = output / "trial_index.sqlite3"
-        self._settings = settings
+        self._settings = settings.copy()
+        self._settings.pop("posture", None)
         previews = output / "previews"
         previews.mkdir(parents=True, exist_ok=True)
         prefix = self._wall_time.strftime("preview_%Y%m%d_%H%M%S_")
@@ -45,7 +78,7 @@ class TrialRecording:
         self.ready = threading.Event()
         self.error = None
         self._thread = threading.Thread(target=self._write, name="experiment-recording")
-        self.event("settings", self._start_time, detail=json.dumps(settings, ensure_ascii=False))
+        self.event("settings", self._start_time, detail=json.dumps(self._settings, ensure_ascii=False))
         self._thread.start()
 
     def start_trial(self) -> None:
@@ -54,24 +87,16 @@ class TrialRecording:
         started = datetime.now().astimezone()
         temporary_path = self.directory.relative_to(self._output).as_posix()
         with closing(sqlite3.connect(self._ledger)) as ledger, ledger:
-            ledger.execute("""CREATE TABLE IF NOT EXISTS trials (
-                number INTEGER PRIMARY KEY AUTOINCREMENT,
-                started_at TEXT NOT NULL,
-                posture TEXT NOT NULL,
-                direction TEXT NOT NULL,
-                temporary_path TEXT NOT NULL UNIQUE,
-                final_path TEXT,
-                status TEXT NOT NULL DEFAULT 'pending',
-                outcome TEXT
-            )""")
-            posture = self._settings["posture"]
+            # 台帳の移行と試行番号の割り当てをまとめて確定する。
+            ledger.execute("BEGIN IMMEDIATE")
+            _prepare_trial_table(ledger)
             direction = self._settings["direction"]
-            cursor = ledger.execute("""INSERT INTO trials (started_at, posture, direction, temporary_path)
-                                       VALUES (?, ?, ?, ?)""",
-                                    (started.isoformat(timespec="seconds"), posture, direction, temporary_path))
+            cursor = ledger.execute("""INSERT INTO trials (started_at, direction, temporary_path)
+                                       VALUES (?, ?, ?)""",
+                                    (started.isoformat(timespec="seconds"), direction, temporary_path))
             number = cursor.lastrowid
             stamp = started.strftime("%Y%m%d_%H%M%S")
-            folder = f"trial_{number:04d}_{stamp}_{posture}_{direction}"
+            folder = f"trial_{number:04d}_{stamp}_{direction}"
             ledger.execute("UPDATE trials SET final_path = ? WHERE number = ?", (folder, number))
         self._final_directory = self._output / folder
         self.trial_number = number
